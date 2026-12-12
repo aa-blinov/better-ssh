@@ -87,7 +87,7 @@
         </li>
         <li class="card">
           <h3>Encrypted password clipboard</h3>
-          <p>Optional Fernet encryption keyed to your SSH private key, with PBKDF2-HMAC-SHA256 and a random per-installation salt. The password is copied to the clipboard on connect and never reaches the command line.</p>
+          <p>Optional Fernet encryption keyed to your SSH private key, with PBKDF2-HMAC-SHA256 and a random per-installation salt. The password is copied to the clipboard on connect and never reaches the command line. If encryption cannot run, the save is refused rather than writing the password in plaintext.</p>
         </li>
         <li class="card">
           <h3>Jump-host chains baked in</h3>
@@ -99,7 +99,7 @@
         </li>
         <li class="card">
           <h3>Parallel command broadcast</h3>
-          <p><code>bssh exec "uptime" prod</code> runs the command on every matched host at once, with a per-host prefix and a summary at the end. Every matched server gets its own ssh process, which is fine up to the low hundreds of hosts.</p>
+          <p><code>bssh exec "uptime" prod</code> runs the command on every matched host in parallel, with a per-host prefix and a summary at the end. At most 20 ssh processes run at once by default (<code>--max-concurrency</code>), so a sweep over the low hundreds of hosts stays within local limits.</p>
         </li>
         <li class="card">
           <h3>Pre- and post-connect hooks</h3>
@@ -133,7 +133,7 @@
 
     <section class="section wrap" id="install" aria-labelledby="install-title">
       <h2 id="install-title">Get started</h2>
-      <p>Install the wheel from the latest release:</p>
+      <p>Install the latest release:</p>
       <div class="actions">
         <code class="command">uv tool install git+https://github.com/aa-blinov/better-ssh.git@v1.0.0</code>
         <button class="button button-ghost" type="button" data-copy="uv tool install git+https://github.com/aa-blinov/better-ssh.git@v1.0.0">Copy</button>
@@ -150,7 +150,7 @@
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <p>better-ssh 1.0.0. MIT licensed. © 2025 Alexander Blinov.</p>
+      <p>better-ssh 1.0.0. MIT licensed. © 2025–2026 Alexander Blinov.</p>
       <nav class="footer-nav" aria-label="Project links">
         <a href="https://github.com/aa-blinov/better-ssh">Source</a>
         <a href="https://github.com/aa-blinov/better-ssh#readme">README</a>
