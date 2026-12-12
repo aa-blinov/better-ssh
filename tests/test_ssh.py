@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import socket
+import sys
 
 import pyperclip
 import pytest
@@ -258,6 +260,61 @@ def test_connect_clipboard_failure_shows_linux_specific_fallback(monkeypatch):
     assert any("better-ssh show-pass" in message for message in printed_messages)
 
 
+def test_connect_clipboard_falls_back_to_osc52_on_tty(monkeypatch):
+    """With no clipboard helper, a real TTY gets the password via OSC 52."""
+    commands: list[list[str]] = []
+    printed_messages: list[str] = []
+
+    class FakeStdout:
+        def __init__(self):
+            self.written = ""
+
+        def isatty(self):
+            return True
+
+        def write(self, text):
+            self.written += text
+
+        def flush(self):
+            pass
+
+    fake_stdout = FakeStdout()
+    monkeypatch.setattr("app.ssh.has_ssh", lambda: True)
+    monkeypatch.setattr("app.ssh.platform.system", lambda: "Linux")
+
+    def fail_copy(_: str) -> None:
+        raise pyperclip.PyperclipException("Pyperclip could not find a copy/paste mechanism")
+
+    monkeypatch.setattr("app.ssh.pyperclip.copy", fail_copy)
+    monkeypatch.setattr(sys, "stdout", fake_stdout)
+    monkeypatch.setattr("app.ssh.subprocess.call", lambda command: commands.append(command) or 0)
+    monkeypatch.setattr("app.ssh.console.print", lambda message: printed_messages.append(str(message)))
+
+    server = Server(name="prod", host="prod.example.com", username="deploy", password="secret123")
+    exit_code = connect(server)
+
+    assert exit_code == 0
+    expected = base64.b64encode(b"secret123").decode("ascii")
+    assert f"\x1b]52;c;{expected}\x07" in fake_stdout.written
+    assert any("Password copied to clipboard" in message for message in printed_messages)
+
+
+def test_connect_missing_ssh_on_freebsd_shows_pkg_hint(monkeypatch):
+    """BSD gets a pkg install hint, not Linux apt/dnf instructions."""
+    printed_messages: list[str] = []
+
+    monkeypatch.setattr("app.ssh.has_ssh", lambda: False)
+    monkeypatch.setattr("app.ssh.platform.system", lambda: "FreeBSD")
+    monkeypatch.setattr("app.ssh.console.print", lambda message: printed_messages.append(str(message)))
+
+    server = Server(name="prod", host="prod.example.com", username="deploy")
+    exit_code = connect(server)
+
+    assert exit_code == 127
+    assert any("pkg install openssh-portable" in message for message in printed_messages)
+    assert not any("apt install" in message for message in printed_messages)
+
+
 # ---------------------------------------------------------------------------
 # check_server_availability
 # ---------------------------------------------------------------------------
@@ -284,8 +341,22 @@ class _MockSocket:
         pass
 
 
+def _fake_getaddrinfo(addresses):
+    """Return a getaddrinfo stub yielding the given (family, sockaddr) pairs."""
+
+    def fake(host, port, **kwargs):
+        assert kwargs.get("type") == socket.SOCK_STREAM
+        return [(family, socket.SOCK_STREAM, 6, "", sockaddr) for family, sockaddr in addresses]
+
+    return fake
+
+
 def test_check_availability_reachable(monkeypatch):
     """Test that a successful TCP connection is reported as reachable."""
+    monkeypatch.setattr(
+        "app.ssh.socket.getaddrinfo",
+        _fake_getaddrinfo([(socket.AF_INET, ("prod.example.com", 22))]),
+    )
     monkeypatch.setattr("app.ssh.socket.socket", lambda *a, **kw: _MockSocket(connect_result=0))
 
     available, msg, elapsed = check_server_availability(
@@ -299,6 +370,10 @@ def test_check_availability_reachable(monkeypatch):
 
 def test_check_availability_port_closed(monkeypatch):
     """Test that a refused connection is reported as port closed."""
+    monkeypatch.setattr(
+        "app.ssh.socket.getaddrinfo",
+        _fake_getaddrinfo([(socket.AF_INET, ("prod.example.com", 22))]),
+    )
     monkeypatch.setattr("app.ssh.socket.socket", lambda *a, **kw: _MockSocket(connect_result=111))
 
     available, msg, elapsed = check_server_availability(Server(name="s", host="prod.example.com", username="u"))
@@ -311,8 +386,8 @@ def test_check_availability_port_closed(monkeypatch):
 def test_check_availability_dns_error(monkeypatch):
     """Test that a DNS failure is reported correctly."""
     monkeypatch.setattr(
-        "app.ssh.socket.socket",
-        lambda *a, **kw: _MockSocket(connect_raises=socket.gaierror("Name or service not known")),
+        "app.ssh.socket.getaddrinfo",
+        lambda *a, **kw: (_ for _ in ()).throw(socket.gaierror("Name or service not known")),
     )
 
     available, msg, elapsed = check_server_availability(Server(name="s", host="nonexistent.invalid", username="u"))
@@ -324,6 +399,10 @@ def test_check_availability_dns_error(monkeypatch):
 
 def test_check_availability_timeout(monkeypatch):
     """Test that a timeout is reported correctly."""
+    monkeypatch.setattr(
+        "app.ssh.socket.getaddrinfo",
+        _fake_getaddrinfo([(socket.AF_INET, ("10.255.255.1", 22))]),
+    )
     monkeypatch.setattr(
         "app.ssh.socket.socket",
         lambda *a, **kw: _MockSocket(connect_raises=TimeoutError()),
@@ -339,6 +418,10 @@ def test_check_availability_timeout(monkeypatch):
 def test_check_availability_unexpected_error(monkeypatch):
     """Test that unexpected socket errors surface the error message."""
     monkeypatch.setattr(
+        "app.ssh.socket.getaddrinfo",
+        _fake_getaddrinfo([(socket.AF_INET, ("h", 22))]),
+    )
+    monkeypatch.setattr(
         "app.ssh.socket.socket",
         lambda *a, **kw: _MockSocket(connect_raises=OSError("network unreachable")),
     )
@@ -353,11 +436,56 @@ def test_check_availability_unexpected_error(monkeypatch):
 def test_check_availability_uses_server_host_and_port(monkeypatch):
     """Test that the correct host and port from the server are passed to the socket."""
     sock = _MockSocket(connect_result=0)
+    monkeypatch.setattr(
+        "app.ssh.socket.getaddrinfo",
+        _fake_getaddrinfo([(socket.AF_INET, ("custom.host", 2222))]),
+    )
     monkeypatch.setattr("app.ssh.socket.socket", lambda *a, **kw: sock)
 
     check_server_availability(Server(name="s", host="custom.host", username="u", port=2222))
 
     assert sock.connected_to == ("custom.host", 2222)
+
+
+def test_check_availability_ipv6_only_host_is_reachable(monkeypatch):
+    """An AAAA-only host probes over IPv6 instead of failing as DNS error."""
+    families_seen = []
+
+    def fake_socket(family, *args, **kwargs):
+        families_seen.append(family)
+        return _MockSocket(connect_result=0)
+
+    monkeypatch.setattr(
+        "app.ssh.socket.getaddrinfo",
+        _fake_getaddrinfo([(socket.AF_INET6, ("2001:db8::1", 22, 0, 0))]),
+    )
+    monkeypatch.setattr("app.ssh.socket.socket", fake_socket)
+
+    available, msg, _elapsed = check_server_availability(Server(name="s", host="v6.example.com", username="u"))
+
+    assert available is True
+    assert msg == "reachable"
+    assert families_seen == [socket.AF_INET6]
+
+
+def test_check_availability_falls_through_refused_v4_to_v6(monkeypatch):
+    """If the first resolved address refuses, the next family is still tried."""
+    socks = [_MockSocket(connect_result=111), _MockSocket(connect_result=0)]
+    monkeypatch.setattr(
+        "app.ssh.socket.getaddrinfo",
+        _fake_getaddrinfo(
+            [
+                (socket.AF_INET, ("dual.example.com", 22)),
+                (socket.AF_INET6, ("2001:db8::1", 22, 0, 0)),
+            ]
+        ),
+    )
+    monkeypatch.setattr("app.ssh.socket.socket", lambda *a, **kw: socks.pop(0))
+
+    available, msg, _elapsed = check_server_availability(Server(name="s", host="dual.example.com", username="u"))
+
+    assert available is True
+    assert msg == "reachable"
 
 
 # ---------------------------------------------------------------------------

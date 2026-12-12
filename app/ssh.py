@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import base64
+import contextlib
 import platform
 import shutil
 import socket
 import subprocess
+import sys
 import time
 
 import pyperclip
@@ -66,6 +69,28 @@ def _paste_hint() -> str:
     return "paste from clipboard using your terminal shortcut"
 
 
+def _copy_password_to_clipboard(password: str) -> bool:
+    """Copy a password to the clipboard; return True on success.
+
+    Primary path is pyperclip (system clipboard via wl-copy/xclip/xsel on
+    Linux, pbcopy on macOS, clip.exe on Windows). Where no clipboard helper
+    exists — common on minimal Linux installs — fall back to the OSC 52
+    terminal escape, which most modern terminal emulators honour, but only
+    when stdout is a real TTY so captured output is never polluted with an
+    escape sequence.
+    """
+    with contextlib.suppress(Exception):
+        pyperclip.copy(password)
+        return True
+    if sys.stdout.isatty():
+        with contextlib.suppress(Exception):
+            encoded = base64.b64encode(password.encode("utf-8")).decode("ascii")
+            sys.stdout.write(f"\x1b]52;c;{encoded}\x07")
+            sys.stdout.flush()
+            return True
+    return False
+
+
 def _clipboard_failure_message(error: Exception) -> str:
     """Return a user-facing clipboard failure message with a practical fallback."""
     base_message = f"[yellow]Failed to copy password: {escape(str(error))}[/yellow]"
@@ -111,6 +136,11 @@ def connect(server: Server, copy_password: bool = True, all_servers: list[Server
             )
         elif system == "Darwin":
             console.print("SSH client should be installed by default on macOS.\nTry: [cyan]brew install openssh[/cyan]")
+        elif system.endswith("BSD"):
+            console.print(
+                "Install the OpenSSH client via your package manager "
+                "(for example [cyan]pkg install openssh-portable[/cyan] on FreeBSD)."
+            )
         else:  # Linux and others
             console.print(
                 "Install SSH client via package manager:\n"
@@ -138,13 +168,12 @@ def connect(server: Server, copy_password: bool = True, all_servers: list[Server
     try:
         # Copy password to clipboard if available
         if copy_password and server.password:
-            try:
-                pyperclip.copy(server.password)
+            if _copy_password_to_clipboard(server.password):
                 console.print(
                     f"[green]Password copied to clipboard.[/green] When prompted for Password: {_paste_hint()}."
                 )
-            except Exception as e:
-                console.print(_clipboard_failure_message(e))
+            else:
+                console.print(_clipboard_failure_message(Exception("no clipboard mechanism available")))
 
         cmd = ["ssh", "-p", str(server.port)]
 
@@ -259,13 +288,12 @@ def sftp_session(
     sftp_rc: int = 1
     try:
         if copy_password and server.password:
-            try:
-                pyperclip.copy(server.password)
+            if _copy_password_to_clipboard(server.password):
                 console.print(
                     f"[green]Password copied to clipboard.[/green] When prompted for Password: {_paste_hint()}."
                 )
-            except Exception as e:
-                console.print(_clipboard_failure_message(e))
+            else:
+                console.print(_clipboard_failure_message(Exception("no clipboard mechanism available")))
 
         cmd: list[str] = ["sftp", "-P", str(server.port)]
 
@@ -316,26 +344,41 @@ def check_server_availability(server: Server, timeout: float = 3.0) -> tuple[boo
     """
     Check if server is reachable on SSH port.
     Returns (is_available, message, response_time_ms).
+
+    Resolves the host with getaddrinfo and probes every address (IPv4 and
+    IPv6 alike) in order; the first successful connect wins. A host that
+    only has AAAA records is therefore reachable, where an AF_INET-only
+    socket would have reported DNS error.
     """
     start_time = time.perf_counter()
 
+    def elapsed_ms() -> float:
+        return (time.perf_counter() - start_time) * 1000
+
     try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        result = sock.connect_ex((server.host, server.port))
-        sock.close()
-
-        elapsed = (time.perf_counter() - start_time) * 1000  # convert to ms
-
-        if result == 0:
-            return True, "reachable", elapsed
-        return False, "port closed", elapsed
+        addresses = socket.getaddrinfo(server.host, server.port, type=socket.SOCK_STREAM)
     except socket.gaierror:
-        elapsed = (time.perf_counter() - start_time) * 1000
-        return False, "DNS error", elapsed
-    except TimeoutError:
-        elapsed = (time.perf_counter() - start_time) * 1000
-        return False, "timeout", elapsed
+        return False, "DNS error", elapsed_ms()
     except Exception as e:
-        elapsed = (time.perf_counter() - start_time) * 1000
-        return False, f"error: {e}", elapsed
+        return False, f"error: {e}", elapsed_ms()
+
+    for family, socktype, proto, _canonname, sockaddr in addresses:
+        try:
+            sock = socket.socket(family, socktype, proto)
+        except OSError:
+            continue
+        try:
+            sock.settimeout(timeout)
+            result = sock.connect_ex(sockaddr)
+        except TimeoutError:
+            return False, "timeout", elapsed_ms()
+        except socket.gaierror:
+            return False, "DNS error", elapsed_ms()
+        except Exception as e:
+            return False, f"error: {e}", elapsed_ms()
+        finally:
+            sock.close()
+        if result == 0:
+            return True, "reachable", elapsed_ms()
+
+    return False, "port closed", elapsed_ms()

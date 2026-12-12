@@ -78,7 +78,7 @@ sudo pacman -S openssh              # Arch
 
 - **Connect from a picker.** `bssh` opens a searchable menu of saved servers, ordered by pinned first, then most recently used, then most used, then name.
 - **Connect with one word.** `bssh prod-db` goes straight through when the query names a single server.
-- **Keep passwords.** Passwords are stored with the server and copied to the clipboard before the SSH client starts, so the password prompt is a paste.
+- **Keep passwords.** Passwords are stored with the server and copied to the clipboard before the SSH client starts, so the password prompt is a paste. Where no clipboard helper exists (minimal Linux installs), the password goes through the terminal's OSC 52 escape instead.
 - **Use a key or a certificate.** A private key path and a certificate path are stored per server and passed to OpenSSH. When a key is added interactively, the first of `~/.ssh/id_ed25519`, `id_rsa`, `id_ecdsa` or `id_dsa` that exists is offered as the default.
 - **Encrypt the stored passwords.** Optional encryption keyed to the SSH private key, with a random per-installation salt. No master password is asked for.
 - **Import the hosts you already have.** `bssh import-ssh-config` reads `~/.ssh/config` through `ssh -G`, so `Host *`, `Include`, and explicit `IdentityFile` and `CertificateFile` are reflected.
@@ -447,7 +447,7 @@ Three caveats:
 
 ### Availability checks
 
-`bssh ping <query>` opens a TCP connection to the SSH port of one server and reports the result with the round-trip time in milliseconds. The probe times out after 3 seconds.
+`bssh ping <query>` opens a TCP connection to the SSH port of one server and reports the result with the round-trip time in milliseconds. The host is resolved with `getaddrinfo` and every address is tried in order, so IPv4-only and IPv6-only hosts both work. The probe times out after 3 seconds.
 
 `bssh health` probes every saved server at the same time, with a per-server probe timeout of 5 seconds by default and `--timeout` to change it. The whole scan takes about the timeout rather than the timeout times the number of servers. The table is sorted by name, and the command exits with 1 when at least one server is unreachable.
 

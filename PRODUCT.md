@@ -23,7 +23,7 @@ The people who already use SSH several times a day and have run out of ways to r
 
 The job is the same for all of them: reach a known host, with a known jump chain and a known set of options, without retyping the command and without keeping a scratchpad of the pieces. The groups differ in the number of hosts and in how many times a day the tool is opened.
 
-There is no second audience yet. The project is at version 1.0.0, the first stable release, and there is no download count to report. The README also names the case where the tool is the wrong answer: three servers and the commands already in muscle memory, where plain `ssh` is the right tool.
+There is no second audience yet. The project is at version 1.0.1 (1.0.0 was the first stable release), and there is no download count to report. The README also names the case where the tool is the wrong answer: three servers and the commands already in muscle memory, where plain `ssh` is the right tool.
 
 ## Product Purpose
 
@@ -98,7 +98,7 @@ Deliberately not true, and worth knowing before a change:
 - `docs/index.html` is the landing page, with the before-and-after comparison and the list of who the tool is for.
 - `CHANGELOG.md` records 0.2.0, 0.3.0 and 1.0.0, and the 0.2.0 entry has a section of known limitations of its own.
 - `app/` is the implementation: six core modules and a `cli/` package of eight command modules, from the Pydantic model to the `scp` wrapper.
-- The test suite is nine files and 402 tests, run in CI on Ubuntu, Windows and macOS, with the coverage uploaded to Codecov.
+- The test suite is nine files and 406 tests, run in CI on Ubuntu, Windows and macOS, with the coverage uploaded to Codecov.
 - `pyproject.toml` pins the runtime dependencies: typer, rich, platformdirs, pydantic, inquirerpy, pyperclip, cryptography.
 
 Absent, and not to be invented: no download counts, no install numbers, no user testimonials, no benchmark against another tool, and no comparison with a named product. The project is a public beta with no count to publish, and the comparisons in the landing page are between the tool and the manual alternative, not between two products.

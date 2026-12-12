@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [1.0.1] — 2026-12-12
+
+### Fixed
+
+- **`bssh ping` / `bssh health` now probe IPv6 hosts.** Availability checks
+  resolve the host with `getaddrinfo` and try every address (IPv4 and IPv6)
+  in order, instead of an IPv4-only socket that reported DNS error for a
+  host with only AAAA records.
+- **Password clipboard works without a clipboard helper.** When pyperclip
+  finds no mechanism (common on minimal Linux installs without
+  wl-clipboard/xclip/xsel), the password is delivered with the OSC 52
+  terminal escape on real TTYs, instead of falling straight through to the
+  `show-pass` hint. Captured (non-TTY) output is never polluted.
+- **Missing-ssh install hint on BSD.** FreeBSD and friends now get a
+  `pkg install openssh-portable` hint instead of Linux apt/dnf/pacman
+  instructions.
+
+
 ## [1.0.0] — 2026-12-12
 
 First stable release. The CLI surface, the query grammar, the stored
@@ -218,6 +236,7 @@ identically. Verify with `bssh --help`.
 - Extensive test suite (~85% branch coverage), GitHub Actions CI,
   Codecov integration.
 
+[1.0.1]: https://github.com/aa-blinov/better-ssh/releases/tag/v1.0.1
 [1.0.0]: https://github.com/aa-blinov/better-ssh/releases/tag/v1.0.0
 [0.3.0]: https://github.com/aa-blinov/better-ssh/releases/tag/v0.3.0
 [0.2.0]: https://github.com/aa-blinov/better-ssh/releases/tag/v0.2.0
