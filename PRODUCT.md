@@ -23,7 +23,7 @@ The people who already use SSH several times a day and have run out of ways to r
 
 The job is the same for all of them: reach a known host, with a known jump chain and a known set of options, without retyping the command and without keeping a scratchpad of the pieces. The groups differ in the number of hosts and in how many times a day the tool is opened.
 
-There is no second audience yet. The project is at version 0.3.0, marked Beta, and there is no download count to report. The README also names the case where the tool is the wrong answer: three servers and the commands already in muscle memory, where plain `ssh` is the right tool.
+There is no second audience yet. The project is at version 1.0.0, the first stable release, and there is no download count to report. The README also names the case where the tool is the wrong answer: three servers and the commands already in muscle memory, where plain `ssh` is the right tool.
 
 ## Product Purpose
 
@@ -57,7 +57,7 @@ The remote side is a fleet of unknown `sshd` versions and unknown configurations
 
 Confirmed by the code:
 
-- Twenty-four commands, reachable through two entry points, `bssh` and `better-ssh`, which behave identically.
+- Twenty-four commands, reachable through two entry points, `bssh` and `better-ssh`, which behave identically. `bssh --version` prints the installed version.
 - An interactive picker over the saved servers, ordered by pinned, then most recent, then most used, then name.
 - A single query grammar for every command that takes one: exact id, unique id prefix, exact name, then a unique broad match over name, host, username, tags and jump host.
 - Password storage with optional encryption: Fernet over a key derived from the SSH private key with PBKDF2-HMAC-SHA256, 100,000 iterations, and a random 32-byte salt created once per installation.
@@ -75,7 +75,7 @@ Deliberately not true, and worth knowing before a change:
 - The password clipboard covers the target only. A bastion asks for its password separately.
 - `exec` runs with `BatchMode=yes`, so a password-only host fails fast instead of prompting.
 - Port forwards, X11 and `SetEnv` are not applied to a transfer or to `exec`. They belong to an interactive session.
-- `exec` has no concurrency cap. Every matched server gets its own `ssh` process.
+- `exec` caps simultaneous `ssh` processes at 20 by default (`--max-concurrency`), so a fleet-wide sweep stays within local file-descriptor limits.
 - A multi-hop `ProxyJump h1,h2` or an inline `user@host:port` in `~/.ssh/config` is skipped on import.
 - The store is a plain JSON file, and the encryption is bound to one machine, one SSH key and one salt.
 - There is no account, no sync, no team sharing and no remote store.
@@ -96,9 +96,9 @@ Deliberately not true, and worth knowing before a change:
 
 - `README.md` is the reference manual, and it carries the command table, the flag tables and the known limitations.
 - `docs/index.html` is the landing page, with the before-and-after comparison and the list of who the tool is for.
-- `CHANGELOG.md` records 0.2.0 and 0.3.0, and the 0.2.0 entry has a section of known limitations of its own.
+- `CHANGELOG.md` records 0.2.0, 0.3.0 and 1.0.0, and the 0.2.0 entry has a section of known limitations of its own.
 - `app/` is the implementation: six core modules and a `cli/` package of eight command modules, from the Pydantic model to the `scp` wrapper.
-- The test suite is nine files and 378 tests, run in CI on Ubuntu, Windows and macOS, with the coverage uploaded to Codecov.
+- The test suite is nine files and 402 tests, run in CI on Ubuntu, Windows and macOS, with the coverage uploaded to Codecov.
 - `pyproject.toml` pins the runtime dependencies: typer, rich, platformdirs, pydantic, inquirerpy, pyperclip, cryptography.
 
 Absent, and not to be invented: no download counts, no install numbers, no user testimonials, no benchmark against another tool, and no comparison with a named product. The project is a public beta with no count to publish, and the comparisons in the landing page are between the tool and the manual alternative, not between two products.

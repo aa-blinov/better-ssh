@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -284,3 +285,30 @@ def test_exec_escapes_rich_markup_in_output(
 
     assert result.exit_code == 0
     assert "[red]not a tag[/red]" in result.stdout
+
+
+def test_exec_max_concurrency_caps_parallel_processes(
+    runner: CliRunner,
+    temp_config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Test --max-concurrency bounds how many ssh runs are in flight at once."""
+    save_servers([Server(id=str(i), name=f"srv{i}", host="h.example", username="u") for i in range(6)])
+
+    state = {"current": 0, "peak": 0}
+
+    async def tracking_fake(server, remote_cmd, all_servers, timeout, connect_timeout):  # noqa: ASYNC109
+        state["current"] += 1
+        state["peak"] = max(state["peak"], state["current"])
+        await asyncio.sleep(0.05)
+        state["current"] -= 1
+        return ExecResult(server, 0, "ok", "", 0.05)
+
+    monkeypatch.setattr("app.cli.exec_cmd.shutil.which", lambda _: "/usr/bin/ssh")
+    monkeypatch.setattr("app.cli.exec_cmd._run_on_server", tracking_fake)
+
+    result = runner.invoke(app, ["exec", "uptime", "--all", "--max-concurrency", "2"])
+
+    assert result.exit_code == 0
+    assert "6/6 ok" in result.stdout
+    assert state["peak"] == 2

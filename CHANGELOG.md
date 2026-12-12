@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+## [1.0.0] — 2026-12-12
+
+First stable release. The CLI surface, the query grammar, the stored
+profile, the JSON store format and the exit-code contract are now stable:
+breaking changes will wait for a major version and be called out in this
+file. Requires **Python 3.12+** and an OpenSSH client, as before.
+
+### Security
+
+- **No more silent plaintext fallback.** When encryption is enabled and a
+  password cannot be encrypted (SSH key missing or unreadable), the save
+  now aborts with a clear error and the previous `servers.json` is left
+  untouched. Releases before 1.0.0 suppressed the encryption error and
+  wrote the password in the clear while `settings.json` still claimed
+  encryption was on.
+- **Corrupt `settings.json` fails loudly.** A settings file that exists
+  but cannot be parsed (or is not a JSON object) aborts the command with
+  exit 1 and recovery guidance, instead of silently reverting to defaults
+  — which disabled encryption and minted a fresh salt, orphaning every
+  stored ciphertext.
+- **`bssh export` no longer downgrades silently.** If re-encryption for an
+  encrypted export fails, the export aborts with exit 1 and writes no
+  file, instead of writing plaintext passwords into a file whose metadata
+  claimed `passwords_encrypted: true`.
+
+### Added
+
+- **`bssh --version`** prints the installed version
+  (`better-ssh 1.0.0`) and exits 0.
+- **`bssh exec --max-concurrency N`** (default 20) caps how many `ssh`
+  processes run at once, so a fleet-wide sweep cannot exhaust local file
+  descriptors or hit every host simultaneously.
+
+### Changed
+
+- **`servers.json` and `settings.json` are written atomically** (temp file
+  in the same directory, fsync, then replace), so a crash or power loss
+  mid-save can no longer leave a truncated store behind.
+- Dead configuration removed: the duplicated `[tool.pytest.ini_options]`
+  and `[tool.coverage]` blocks in `pyproject.toml` were silently ignored
+  (`pytest.ini` and `.coveragerc` are the live files) and are gone, so
+  there is one place to look for each tool's settings.
+- Documentation corrected: the 0.2.0 entry below claimed `bssh put`/`get`
+  used `BatchMode=yes`; they never did, and still prompt for a password
+  like `connect` does. The README already described this correctly.
+
+
 ## [0.3.0] — 2026-04-25
 
 ### Added
@@ -171,5 +218,6 @@ identically. Verify with `bssh --help`.
 - Extensive test suite (~85% branch coverage), GitHub Actions CI,
   Codecov integration.
 
+[1.0.0]: https://github.com/aa-blinov/better-ssh/releases/tag/v1.0.0
 [0.3.0]: https://github.com/aa-blinov/better-ssh/releases/tag/v0.3.0
 [0.2.0]: https://github.com/aa-blinov/better-ssh/releases/tag/v0.2.0

@@ -16,7 +16,14 @@ from typer.testing import CliRunner
 from app.cli import _NONE_JUMP_SENTINEL, _prompt_keep_alive_interval, app
 from app.encryption import encrypt_password
 from app.models import Forward, Server
-from app.storage import get_or_create_encryption_salt, is_encryption_enabled, load_servers, save_servers, save_settings
+from app.storage import (
+    EncryptionUnavailableError,
+    get_or_create_encryption_salt,
+    is_encryption_enabled,
+    load_servers,
+    save_servers,
+    save_settings,
+)
 
 
 @pytest.fixture
@@ -1004,8 +1011,8 @@ def test_encrypt_command_enables_and_encrypts_passwords(
     # in enable_encryption) and the encryption-module lookup used internally by
     # storage.save_servers. Without the second patch, the real
     # find_ssh_key_for_encryption returns None on CI hosts with no SSH key,
-    # encrypt_password raises, contextlib.suppress swallows it, and the
-    # password stays plaintext on disk.
+    # encrypt_password raises, and save_servers aborts rather than writing
+    # the password in plaintext.
     monkeypatch.setattr("app.cli.crypto.find_ssh_key_for_encryption", lambda: fake_key)
     monkeypatch.setattr("app.encryption.find_ssh_key_for_encryption", lambda: fake_key)
     monkeypatch.setattr("app.cli.typer.confirm", lambda *a, **kw: True)
@@ -3740,9 +3747,17 @@ def test_export_warns_when_reencryption_fails(
     temp_ssh_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Test export shows a warning (not silent failure) when re-encryption fails."""
-    save_settings({"encryption_enabled": True})
+    """Test export aborts (and writes nothing) when re-encryption fails.
+
+    Falling back to plaintext would put the secret on disk in the clear
+    while the export still claims passwords_encrypted=true, so the export
+    must fail loudly instead.
+    """
+    # Save with encryption off first (plaintext on disk), then flip the flag
+    # on: storage.save_servers now refuses to write plaintext under an
+    # encryption-enabled settings file, which is exactly the point.
     save_servers([Server(name="S", host="h", username="u", password="secret")])
+    save_settings({"encryption_enabled": True})
 
     # Return "Encrypted" mode so the export tries to re-encrypt
     class FakePrompt:
@@ -3751,13 +3766,13 @@ def test_export_warns_when_reencryption_fails(
 
     monkeypatch.setattr("app.cli.inquirer.select", lambda **kwargs: FakePrompt())
 
-    # No SSH key in temp_ssh_dir → encrypt_password raises RuntimeError → warning shown
-    output_file = str(tmp_path / "export.json")
-    result = runner.invoke(app, ["export", output_file])
+    # No SSH key in temp_ssh_dir → encrypt_password raises RuntimeError → abort
+    output_file = tmp_path / "export.json"
+    result = runner.invoke(app, ["export", str(output_file)])
 
-    assert result.exit_code == 0
-    assert "Warning" in result.output
-    assert "plaintext" in result.output
+    assert result.exit_code == 1
+    assert "Export aborted" in result.output
+    assert not output_file.exists()
 
 
 def test_copy_pass_shows_error_when_decryption_failed(
@@ -4028,3 +4043,55 @@ def test_no_duplicate_aliases_in_help(runner: CliRunner):
     command_lines = [line for line in lines if "Alias:" in line]
     # Should have at least some commands with aliases
     assert len(command_lines) >= 8
+
+
+def test_version_flag_prints_version(runner: CliRunner):
+    """Test `bssh --version` prints '<name> <semver>' and exits 0."""
+    result = runner.invoke(app, ["--version"])
+
+    assert result.exit_code == 0
+    assert re.search(r"better-ssh \d+\.\d+\.\d+", result.stdout)
+
+
+def test_corrupt_settings_fails_loudly_with_guidance(runner: CliRunner, temp_config_dir: Path):
+    """A corrupt settings.json aborts any command with exit 1 and a recovery hint."""
+    settings_file = temp_config_dir / "settings.json"
+    settings_file.write_text("not valid json {{{{", encoding="utf-8")
+
+    result = runner.invoke(app, ["ls"])
+
+    assert result.exit_code == 1
+    assert "corrupt" in result.stdout
+
+
+def test_add_with_encryption_on_and_no_key_never_writes_plaintext(
+    runner: CliRunner,
+    temp_config_dir: Path,
+    temp_ssh_dir: Path,
+):
+    """Encryption on + SSH key gone: `bssh add` aborts and no plaintext hits disk."""
+    save_settings({"encryption_enabled": True})
+    # temp_ssh_dir is empty — no id_ed25519/id_rsa for key derivation.
+
+    result = runner.invoke(
+        app,
+        [
+            "add",
+            "--name",
+            "S",
+            "--host",
+            "h.example",
+            "--port",
+            "22",
+            "--username",
+            "u",
+            "--password",
+            "topsecret",
+            "-s",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, EncryptionUnavailableError)
+    cfg_file = temp_config_dir / "servers.json"
+    assert not cfg_file.exists() or "topsecret" not in cfg_file.read_text(encoding="utf-8")

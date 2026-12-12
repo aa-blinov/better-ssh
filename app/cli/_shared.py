@@ -16,6 +16,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from .. import __version__
 from ..domain import (
     auth_label,
     favorite_label,
@@ -50,12 +51,24 @@ app = typer.Typer(
     epilog=("Quick start: better-ssh; better-ssh <query>; better-ssh import-ssh-config"),
     cls=OrderCommands,
     rich_markup_mode="rich",
+    # Off so expected store failures (storage.StorageError) print as one
+    # actionable line from main() instead of a pretty traceback panel plus
+    # the same line. Usage errors (ClickException) stay rich-formatted.
+    pretty_exceptions_enable=False,
     pretty_exceptions_show_locals=False,
     add_completion=True,
     invoke_without_command=True,
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 console = Console()
+
+
+def version_callback(value: bool) -> None:
+    """Print the installed version and exit (--version, eager option callback)."""
+    if value:
+        typer.echo(f"better-ssh {__version__}")
+        raise typer.Exit(0)
+
 
 NO_SERVERS_MESSAGE = (
     "[yellow]No servers found. Start with [cyan]better-ssh import-ssh-config[/cyan] "

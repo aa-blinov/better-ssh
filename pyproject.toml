@@ -1,6 +1,6 @@
 [project]
 name = "better-ssh"
-version = "0.3.0"
+version = "1.0.0"
 description = "CLI tool for managing SSH connections with interactive menu and password management"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -10,7 +10,7 @@ authors = [
 ]
 keywords = ["ssh", "cli", "terminal", "password-manager", "interactive"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: System Administrators",
@@ -58,33 +58,8 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
 
-
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
-addopts = [
-    "--verbose",
-    "--strict-markers",
-    "--tb=short",
-]
-
-[tool.coverage.run]
-source = ["app"]
-omit = ["*/tests/*", "*/__pycache__/*", "*/site-packages/*", "*/.venv/*"]
-
-[tool.coverage.report]
-precision = 2
-show_missing = true
-skip_covered = false
-exclude_lines = [
-    "pragma: no cover",
-    "def __repr__",
-    "raise AssertionError",
-    "raise NotImplementedError",
-    "if __name__ == .__main__.:",
-    "if TYPE_CHECKING:",
-    "@abstractmethod",
-]
+# NOTE: pytest configuration lives only in pytest.ini and coverage
+# configuration only in .coveragerc (both are the files the tools actually
+# read). Duplicated [tool.pytest.ini_options] / [tool.coverage] blocks used
+# to live here and were silently ignored; they were removed in 1.0.0 so
+# there is exactly one place to look.

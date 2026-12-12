@@ -10,13 +10,33 @@ from .. import storage
 from ..domain import servers_matching_query
 from ..encryption import is_encrypted
 from ..ssh import connect
-from ._shared import _print_no_servers_message, _select_server, app, console
+from ._shared import _print_no_servers_message, _select_server, app, console, version_callback
 
 
 @app.callback()
-def root(ctx: typer.Context) -> None:
+def root(
+    ctx: typer.Context,
+    version: bool = typer.Option(
+        None,
+        "--version",
+        callback=version_callback,
+        is_eager=True,
+        help="Show the installed better-ssh version and exit.",
+    ),
+) -> None:
     """Open the connect flow when the CLI is run without a subcommand."""
-    if ctx.resilient_parsing or ctx.invoked_subcommand is not None:
+    if ctx.resilient_parsing:
+        # Help / completion rendering must not touch the store.
+        return
+    # Preflight: a corrupt settings.json must fail loudly with guidance
+    # before any command reads encryption state (silently defaulting would
+    # disable encryption and orphan the salt — see storage.SettingsCorruptError).
+    try:
+        storage.load_settings()
+    except storage.StorageError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from exc
+    if ctx.invoked_subcommand is not None:
         return
     connect_cmd(query=None, copy=True)
 

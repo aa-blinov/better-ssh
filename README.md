@@ -21,7 +21,7 @@ uv tool install .
 bssh --help
 ```
 
-`bssh` and `better-ssh` are both registered as entry points and work identically.
+`bssh` and `better-ssh` are both registered as entry points and work identically. `bssh --version` prints the installed version.
 
 Then pull in the hosts you already have, and connect:
 
@@ -435,6 +435,7 @@ The query matches the same fields as `bssh ls`: name, host, username, tag, id pr
 | `--all` | Run on every saved server instead of filtering | off |
 | `--timeout <seconds>` | Per-host overall timeout (the remote command is killed after it) | 30 |
 | `--connect-timeout <seconds>` | TCP connect timeout (`ssh -o ConnectTimeout`) | 10 |
+| `--max-concurrency <n>` | Maximum number of simultaneous `ssh` processes | 20 |
 
 Each host's standard output lines are tagged with `[<name>]` in its own color, the error lines are red, and a `(<duration>, ok)` or `(<duration>, exit N)` status line closes the output of each host. The summary reports how many hosts succeeded, for example `Summary: 8/10 ok in 2.3s`. The exit code is 0 only when every host returned 0 without a connection-level error.
 
@@ -442,7 +443,7 @@ Three caveats:
 
 - The runs use `ssh -o BatchMode=yes`, so a password prompt never interleaves with a parallel sweep. A password-only server fails fast with a clear authentication error. Use key or certificate authentication, or `ssh-agent`, for `exec`.
 - Port forwards and X11 on the server profile are ignored, since they belong to an interactive connection.
-- There is no concurrency cap in this version. Every matched server gets its own `ssh` process, which is fine up to the low hundreds of hosts.
+- At most 20 `ssh` processes run at once by default (`--max-concurrency`), so a sweep over the low hundreds of hosts cannot exhaust local file descriptors.
 
 ### Availability checks
 
@@ -479,7 +480,7 @@ bssh isc --merge -y
 
 The safety confirmation spells the destructive action out with counts: `DELETE all 12 existing server(s) and import 3 from 'backup.json'?`, so a reflex `y` cannot wipe the store. Passing `--merge` and `--replace` together is rejected with exit code 2.
 
-`bssh export <file>` writes the servers to a JSON file. When encryption is on and some servers have passwords, the export asks whether the passwords go out in plaintext or stay encrypted. The plaintext form is for a move to another machine, the encrypted form only works on the machine that has the key and the salt.
+`bssh export <file>` writes the servers to a JSON file. When encryption is on and some servers have passwords, the export asks whether the passwords go out in plaintext or stay encrypted. The plaintext form is for a move to another machine, the encrypted form only works on the machine that has the key and the salt. If re-encryption for the encrypted form fails (for example the SSH key is gone), the export aborts with exit 1 and writes no file, rather than quietly exporting plaintext.
 
 `bssh export-ssh-config` (alias `esc`) does the opposite of the import. It turns every saved server into `Host` blocks:
 
@@ -541,7 +542,7 @@ A few decisions are visible in the code and worth knowing before changing it.
 
 **The query grammar is one grammar.** `storage.find_server` and `domain.servers_matching_query` are aligned on purpose, so that `bssh connect prod` and `bssh ls prod` agree about what "prod" means.
 
-**The store is plain JSON.** `servers.json` holds the servers and the encrypted passwords, `settings.json` holds the encryption flag, the key source and the salt. The file is written with the servers in the order they are saved, and the tables are sorted at display time.
+**The store is plain JSON, written atomically.** `servers.json` holds the servers and the encrypted passwords, `settings.json` holds the encryption flag, the key source and the salt. Each save goes to a temp file in the same directory, is flushed to disk, and is then replaced over the target, so a crash mid-save cannot leave a truncated store. The file is written with the servers in the order they are saved, and the tables are sorted at display time.
 
 **The tables hide what is empty.** A column appears only when at least one server has a value for it, so a small store prints a small table.
 
@@ -584,6 +585,7 @@ Four things to know before turning it on:
 - **The machine is part of it.** Decryption needs the same SSH key and the same salt, on the same machine.
 - **Back up both.** The SSH key and `settings.json` are what make the store readable.
 - **It is automatic.** There is nothing to remember for daily use.
+- **Failures stop the save.** If the SSH key is missing when a password needs encrypting, the save is refused and the previous `servers.json` is left untouched — a password is never written in plaintext while encryption is on. A `settings.json` that cannot be parsed likewise aborts commands with exit 1 and recovery guidance, instead of silently turning encryption off.
 
 What this buys:
 

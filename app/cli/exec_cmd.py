@@ -8,8 +8,9 @@ Intentional limitations:
 - Uses `ssh -o BatchMode=yes` so runs never block on a password prompt —
   password-only servers will surface a clear auth failure instead of hanging
   a parallel sweep. Key / certificate / ProxyJump auth all work.
-- No concurrency cap in v1; each matched server gets its own `ssh` process
-  via asyncio. Adequate up to low hundreds of hosts.
+- Parallelism is capped by --max-concurrency (default 20): at most that many
+  `ssh` processes run at once, so a fleet-wide sweep cannot exhaust local
+  file descriptors or hammer every host simultaneously.
 - Port forwards and X11 don't apply to non-interactive exec — they're
   connection-only features and are ignored here.
 """
@@ -146,9 +147,16 @@ async def _run_all(
     all_servers: list[Server],
     timeout: float,  # noqa: ASYNC109
     connect_timeout: int,
+    max_concurrency: int = 20,
 ) -> list[ExecResult]:
-    tasks = [_run_on_server(s, command, all_servers, timeout, connect_timeout) for s in targets]
-    return await asyncio.gather(*tasks)
+    """Run on every target with at most ``max_concurrency`` ssh processes at once."""
+    semaphore = asyncio.Semaphore(max_concurrency)
+
+    async def _run_capped(server: Server) -> ExecResult:
+        async with semaphore:
+            return await _run_on_server(server, command, all_servers, timeout, connect_timeout)
+
+    return await asyncio.gather(*(_run_capped(s) for s in targets))
 
 
 @app.command("exec", help="Run a command on one or more servers in parallel.")
@@ -159,6 +167,12 @@ def exec_cmd(
     timeout: float = typer.Option(30.0, "--timeout", help="Per-host overall timeout in seconds", min=1.0),
     connect_timeout: int = typer.Option(
         10, "--connect-timeout", help="TCP connect timeout in seconds (ssh -o ConnectTimeout)", min=1
+    ),
+    max_concurrency: int = typer.Option(
+        20,
+        "--max-concurrency",
+        help="Maximum number of simultaneous ssh processes",
+        min=1,
     ),
 ):
     """Broadcast a command and aggregate per-host output."""
@@ -186,7 +200,7 @@ def exec_cmd(
     console.print(f"[bold]Running on {len(targets)} server(s):[/bold] [cyan]{escape(names)}[/cyan]")
 
     start = perf_counter()
-    results = asyncio.run(_run_all(targets, command, servers, timeout, connect_timeout))
+    results = asyncio.run(_run_all(targets, command, servers, timeout, connect_timeout, max_concurrency))
     total = perf_counter() - start
 
     for index, result in enumerate(results):

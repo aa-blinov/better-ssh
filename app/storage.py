@@ -4,6 +4,7 @@ import base64
 import contextlib
 import json
 import os
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,6 +19,51 @@ from .models import Server
 APP_NAME = "better-ssh"
 
 
+class StorageError(RuntimeError):
+    """Base class for errors that abort a command because the store is unsafe to touch."""
+
+
+class SettingsCorruptError(StorageError):
+    """Raised when settings.json exists but cannot be parsed.
+
+    Silently falling back to defaults here would flip encryption_enabled to
+    False and let later saves write passwords in plaintext, and would mint a
+    fresh salt that makes every stored ciphertext undecryptable. A corrupt
+    settings file must be a loud failure, not a silent downgrade.
+    """
+
+
+class EncryptionUnavailableError(StorageError):
+    """Raised when encryption is enabled but a password cannot be encrypted.
+
+    The save is aborted and the previous servers.json is left untouched:
+    writing the password in plaintext while settings claim encryption is on
+    would be a secret leak dressed up as a successful save.
+    """
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` atomically via a temp file in the same directory.
+
+    A crash or power loss mid-write must never leave a truncated
+    servers.json/settings.json behind: the temp file is flushed, fsynced and
+    then os.replace()-ed over the target, so readers only ever see the old
+    file or the complete new one.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
 def get_config_paths() -> tuple[Path, Path, Path]:
     cfg_dir = Path(user_config_dir(APP_NAME, appauthor=False))
     cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -27,21 +73,39 @@ def get_config_paths() -> tuple[Path, Path, Path]:
 
 
 def load_settings() -> dict:
-    """Load application settings."""
+    """Load application settings.
+
+    A missing file means first run and yields defaults. A file that exists
+    but is not a JSON object raises SettingsCorruptError instead of silently
+    reverting to defaults (which would disable encryption and orphan the
+    salt; see the exception docstring).
+    """
     _, _, settings_file = get_config_paths()
     if not settings_file.exists():
         return {"encryption_enabled": False}
     try:
-        return json.loads(settings_file.read_text(encoding="utf-8"))
-    except Exception:
-        return {"encryption_enabled": False}
+        settings = json.loads(settings_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SettingsCorruptError(
+            f"Settings file is corrupt and cannot be read: {settings_file} ({exc}). "
+            "Fix or remove it, then re-check with `bssh es`. "
+            "Note: removing it also removes the encryption salt, after which "
+            "previously encrypted passwords can no longer be decrypted."
+        ) from exc
+    if not isinstance(settings, dict):
+        raise SettingsCorruptError(
+            f"Settings file must contain a JSON object: {settings_file}. "
+            "Fix or remove it, then re-check with `bssh es`. "
+            "Note: removing it also removes the encryption salt, after which "
+            "previously encrypted passwords can no longer be decrypted."
+        )
+    return settings
 
 
 def save_settings(settings: dict) -> None:
-    """Save application settings."""
-    cfg_dir, _, settings_file = get_config_paths()
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    settings_file.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    """Save application settings atomically (temp file + replace)."""
+    _, _, settings_file = get_config_paths()
+    _atomic_write_text(settings_file, json.dumps(settings, ensure_ascii=False, indent=2))
 
 
 def is_encryption_enabled() -> bool:
@@ -83,18 +147,32 @@ def load_servers() -> list[Server]:
 
 
 def save_servers(servers: list[Server]) -> None:
-    """Save servers, auto-encrypting passwords if encryption is enabled."""
-    cfg_dir, cfg_file, _ = get_config_paths()
+    """Save servers, auto-encrypting passwords if encryption is enabled.
 
-    # Encrypt passwords if encryption is enabled
+    If encryption is enabled and a password cannot be encrypted (SSH key
+    missing/unreadable), the whole save is aborted with
+    EncryptionUnavailableError before anything is written — the previous
+    servers.json stays intact and no password ever reaches disk in plaintext
+    while settings claim encryption is on.
+    """
+    _, cfg_file, _ = get_config_paths()
+
+    # Encrypt passwords if encryption is enabled. All encryption happens
+    # before the file is touched, so a failure leaves the old store intact.
     servers_to_save = []
     if is_encryption_enabled():
         salt = get_or_create_encryption_salt()
         for server in servers:
             server_copy = server.model_copy(deep=True)
             if server_copy.password and not is_encrypted(server_copy.password):
-                with contextlib.suppress(RuntimeError, ValueError):
+                try:
                     server_copy.password = encrypt_password(server_copy.password, salt)
+                except (RuntimeError, ValueError) as exc:
+                    raise EncryptionUnavailableError(
+                        f"Refusing to save server '{server.name}' with its password in plaintext: "
+                        f"encryption failed ({exc}). Restore ~/.ssh/id_ed25519 or ~/.ssh/id_rsa, "
+                        "or run `bssh dec` to disable encryption deliberately."
+                    ) from exc
             servers_to_save.append(server_copy)
     else:
         servers_to_save = servers
@@ -103,8 +181,7 @@ def save_servers(servers: list[Server]) -> None:
         "version": 1,
         "servers": [s.model_dump(mode="json") for s in servers_to_save],
     }
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    cfg_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_write_text(cfg_file, json.dumps(payload, ensure_ascii=False, indent=2))
 
 
 def upsert_server(server: Server) -> None:

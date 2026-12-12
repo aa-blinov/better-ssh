@@ -33,6 +33,7 @@ from InquirerPy import inquirer
 from ..encryption import find_ssh_key_for_encryption
 from ..ssh import check_server_availability, connect
 from ..ssh_config import get_default_ssh_config_path, import_ssh_config
+from ..storage import StorageError
 
 # Import command modules so their @app.command decorators run at import time.
 # Order doesn't matter for correctness; alphabetical for readability.
@@ -55,7 +56,14 @@ from .connection import connect_cmd
 
 def main() -> None:
     """Entry point for the `better-ssh` / `bssh` console scripts."""
-    app()
+    try:
+        app()
+    except StorageError as exc:
+        # Store-level failures (encryption unavailable, corrupt settings)
+        # surface as one actionable line instead of a traceback. Exit 1
+        # matches the "failed lookup / declined operation" contract.
+        typer.echo(f"Error: {exc}", err=True)
+        raise SystemExit(1) from exc
 
 
 __all__ = [

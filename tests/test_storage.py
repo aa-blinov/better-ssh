@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from app.encryption import encrypt_password
 from app.models import Server
 from app.storage import (
+    EncryptionUnavailableError,
+    SettingsCorruptError,
     find_server,
     get_config_paths,
     get_or_create_encryption_salt,
@@ -38,13 +42,29 @@ def test_load_settings_default(temp_config_dir: Path):
     assert settings == {"encryption_enabled": False}
 
 
-def test_load_settings_corrupt_file_returns_defaults(temp_config_dir: Path):
-    """Test that a corrupt settings.json returns safe defaults instead of crashing."""
-    _, _, settings_file = get_config_paths()
+def test_load_settings_corrupt_file_raises_loudly(temp_config_dir: Path):
+    """A corrupt settings.json must fail loudly, never silently disable encryption.
+
+    Falling back to defaults would flip encryption_enabled to False (later
+    saves write plaintext) and mint a fresh salt (orphaning every stored
+    ciphertext), so load_settings raises SettingsCorruptError instead.
+    """
+    # NB: use the fixture dir directly — the imported get_config_paths binding
+    # is not the monkeypatched module attribute and would hit the real dir.
+    settings_file = temp_config_dir / "settings.json"
     settings_file.write_text("not valid json {{{{", encoding="utf-8")
 
-    settings = load_settings()
-    assert settings == {"encryption_enabled": False}
+    with pytest.raises(SettingsCorruptError, match="Settings file is corrupt"):
+        load_settings()
+
+
+def test_load_settings_non_object_json_raises(temp_config_dir: Path):
+    """Valid JSON that is not an object is also corrupt settings."""
+    settings_file = temp_config_dir / "settings.json"
+    settings_file.write_text('["not", "an", "object"]', encoding="utf-8")
+
+    with pytest.raises(SettingsCorruptError, match="must contain a JSON object"):
+        load_settings()
 
 
 def test_save_and_load_settings(temp_config_dir: Path):
@@ -185,16 +205,32 @@ def test_load_servers_invalid_token_leaves_encrypted(temp_config_dir: Path, mock
     assert servers[0].password == bad_token  # unchanged, not silently dropped
 
 
-def test_save_servers_encryption_key_missing_saves_plaintext(temp_config_dir: Path, temp_ssh_dir: Path):
-    """Test that if encryption is enabled but SSH key is absent, password is saved as plaintext."""
+def test_save_servers_encryption_key_missing_refuses_plaintext(temp_config_dir: Path, temp_ssh_dir: Path):
+    """Encryption enabled + no SSH key: the save must abort, never write plaintext.
+
+    settings.json still claims encryption is on, so writing the password in
+    the clear would be a silent secret leak. save_servers raises
+    EncryptionUnavailableError before touching servers.json.
+    """
     save_settings({"encryption_enabled": True})
     # temp_ssh_dir is empty — no key present, so encrypt_password will raise RuntimeError
 
     server = Server(name="S", host="h", username="u", password="my_plaintext")
-    save_servers([server])
 
-    loaded = load_servers()
-    assert loaded[0].password == "my_plaintext"
+    with pytest.raises(EncryptionUnavailableError, match="in plaintext"):
+        save_servers([server])
+
+    cfg_file = temp_config_dir / "servers.json"
+    assert not cfg_file.exists() or "my_plaintext" not in cfg_file.read_text(encoding="utf-8")
+
+
+def test_save_servers_leaves_no_temp_files(temp_config_dir: Path):
+    """Atomic writes clean up after themselves: no .tmp files remain in the config dir."""
+    save_servers([Server(name="S", host="h", username="u", password="pw")])
+    save_settings({"encryption_enabled": False})
+
+    leftovers = list(temp_config_dir.glob("*.tmp"))
+    assert leftovers == []
 
 
 def test_upsert_server_new(temp_config_dir: Path):

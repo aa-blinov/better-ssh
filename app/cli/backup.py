@@ -85,6 +85,9 @@ def export_servers(
 
     # Prepare servers for export.
     # load_servers already decrypts; if we want encrypted export, re-encrypt.
+    # A re-encryption failure aborts the export before anything is written:
+    # falling back to plaintext would put a secret on disk in the clear while
+    # the export metadata still claims passwords_encrypted=true.
     servers_to_export = servers
     if not export_plaintext and storage.is_encryption_enabled():
         salt = storage.get_or_create_encryption_salt()
@@ -96,9 +99,14 @@ def export_servers(
                     srv_copy.password = encrypt_password(srv_copy.password, salt)
                 except Exception as e:
                     console.print(
-                        f"[yellow]Warning: could not re-encrypt password for '{escape(srv.name)}': {e}[/yellow]"
+                        "[red]Export aborted: could not re-encrypt password for "
+                        f"'{escape(srv.name)}': {escape(str(e))}[/red]"
                     )
-                    console.print("[yellow]This server's password will be exported in plaintext.[/yellow]")
+                    console.print(
+                        "[yellow]No file was written. Restore ~/.ssh/id_ed25519 or ~/.ssh/id_rsa "
+                        "and retry, or choose Plaintext export deliberately.[/yellow]"
+                    )
+                    raise typer.Exit(1) from e
             servers_to_export.append(srv_copy)
 
     export_data = {
